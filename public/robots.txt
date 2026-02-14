@@ -3,4 +3,4 @@ User-agent: *
 Allow: /
 
 # Host
-Host: https://instad.pastex.online
+Host: https://reelsnap.in

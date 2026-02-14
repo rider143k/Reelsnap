@@ -2,9 +2,7 @@
 /* eslint-disable @next/next/no-img-element */
 
 import React from "react";
-import { Header } from "@/app/(home)/_components/header";
-import { Footer } from "@/app/(home)/_components/footer";
-import { TabNavigation } from "@/components/tab-navigation";
+// Header, Footer, TabNavigation REMOVED from here to allow page-level control
 import { toast } from "sonner";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -31,6 +29,7 @@ interface ContentDownloaderProps {
     description: string;
     seoKeywords?: string;
     howItWorks?: string[];
+    children?: React.ReactNode;
 }
 
 interface MediaItem {
@@ -50,7 +49,7 @@ function extractUsernameFromUrl(url: string) {
 }
 
 function buildFilename(url: string, index: number = 0, ext = "jpg") {
-    const username = extractUsernameFromUrl(url) || "content";
+    const username = extractUsernameFromUrl(url) || "instagram-media";
     const date = new Date().toISOString().split("T")[0];
     const suffix = index > 0 ? `-${index + 1}` : "";
     return `instagram-${username}-${date}${suffix}.${ext}`;
@@ -66,20 +65,38 @@ type CachedUrl = {
     };
 };
 
-function triggerDownload(url: string, filename: string) {
-    if (typeof window === "undefined") return;
+// Client-side download helper
+async function downloadMedia(url: string, filename: string): Promise<boolean> {
+    try {
+        // Step 1: Try direct blob fetch first (best for speed if allowed) - often constrained by CORS
+        let response = await fetch(url).catch(() => null);
 
-    const proxyUrl = new URL("/api/download-proxy", window.location.origin);
-    proxyUrl.searchParams.append("url", url);
-    proxyUrl.searchParams.append("filename", filename);
+        // Step 2: If direct fetch fails, use our proxy
+        if (!response || !response.ok) {
+            console.log("Direct fetch failed, trying proxy...");
+            const proxyUrl = `/api/proxy?url=${encodeURIComponent(url)}`;
+            response = await fetch(proxyUrl);
+        }
 
-    const link = document.createElement("a");
-    link.href = proxyUrl.toString();
-    link.target = "_blank";
-    link.setAttribute("download", filename);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+        if (!response || !response.ok) throw new Error("Network response was not ok");
+
+        const blob = await response.blob();
+        const blobUrl = URL.createObjectURL(blob);
+
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(blobUrl);
+        return true;
+    } catch (e) {
+        // Fallback for CORS or network issues: Open in new tab
+        console.warn("Download failed, falling back to new tab", e);
+        window.open(url, "_blank");
+        return false;
+    }
 }
 
 const useFormSchema = () => {
@@ -99,13 +116,18 @@ export function ContentDownloader({
     title,
     description,
     seoKeywords,
-    howItWorks
+    howItWorks,
+    children
 }: ContentDownloaderProps) {
 
     const inputRef = React.useRef<HTMLInputElement>(null);
     const cachedUrls = React.useRef(new Map<string, CachedUrl>());
     const [mediaItems, setMediaItems] = React.useState<MediaItem[]>([]);
     const [showMedia, setShowMedia] = React.useState(false);
+
+    // Download state
+    const [downloadingIndices, setDownloadingIndices] = React.useState<number[]>([]);
+    const [isDownloadingAll, setIsDownloadingAll] = React.useState(false);
 
     const {
         isError,
@@ -160,6 +182,7 @@ export function ContentDownloader({
         if (isError) {
             toast.dismiss("toast-error");
         }
+        setShowMedia(false); // Reset view while loading
 
         // Check if it's a story URL and handle it differently
         if (values.url.includes('/stories/')) {
@@ -185,11 +208,8 @@ export function ContentDownloader({
                     setMediaItems([item]);
                     setShowMedia(true);
                     setCachedUrl(`story_${storyId}`, [item]);
-
-                    // Auto download story
-                    const ext = item.type === "photo" ? "jpg" : "mp4";
-                    triggerDownload(item.url, buildFilename(values.url, 0, ext));
-                    toast.success("Story download started!", { position: "top-center", duration: 1500 });
+                    handleDownload(item, 0);
+                    toast.success("Download started!", { position: "top-center" });
                 } else {
                     form.setError("url", {
                         message: result.error || "Story not found. It may be private or expired."
@@ -224,13 +244,8 @@ export function ContentDownloader({
         if (cachedUrl?.mediaItems) {
             setMediaItems(cachedUrl.mediaItems);
             setShowMedia(true);
-
-            // Auto download if single item
             if (cachedUrl.mediaItems.length === 1) {
-                const item = cachedUrl.mediaItems[0];
-                const ext = item.type === "photo" ? "jpg" : "mp4";
-                triggerDownload(item.url, buildFilename(values.url, 0, ext));
-                toast.success("Download started!", { position: "top-center", duration: 1500 });
+                handleDownload(cachedUrl.mediaItems[0], 0);
             }
             return;
         }
@@ -270,6 +285,7 @@ export function ContentDownloader({
                         items.push({
                             url: mediaData.display_url,
                             type: "photo",
+                            thumbnail: mediaData.display_url, // Use same for thumb
                         });
                     }
                 }
@@ -279,21 +295,13 @@ export function ContentDownloader({
                     setCachedUrl(shortcode, items);
                     setShowMedia(true);
 
-                    // Auto download if single item
-                    if (items.length === 1) {
-                        const item = items[0];
-                        const ext = item.type === "photo" ? "jpg" : "mp4";
-                        triggerDownload(item.url, buildFilename(values.url, 0, ext));
-                        toast.success("Download started!", {
-                            id: "toast-success",
-                            position: "top-center",
-                            duration: 1500,
-                        });
-                    } else {
-                        toast.success(`Found ${items.length} items! Select to download.`, {
+                    if (items.length > 1) {
+                        toast.success(`Found ${items.length} items!`, {
                             position: "top-center",
                             duration: 2000,
                         });
+                    } else {
+                        handleDownload(items[0], 0);
                     }
                 } else {
                     throw new Error("No media found");
@@ -324,23 +332,45 @@ export function ContentDownloader({
         }
     }
 
-    function handleDownload(item: MediaItem, index: number) {
+    async function handleDownload(item: MediaItem, index: number) {
+        setDownloadingIndices(prev => [...prev, index]);
+
         const ext = item.type === "photo" ? "jpg" : "mp4";
         const filename = buildFilename(form.getValues("url"), index, ext);
-        triggerDownload(item.url, filename);
-        toast.success("Download started!", { position: "top-center", duration: 1000 });
+
+        const success = await downloadMedia(item.url, filename);
+
+        if (success) {
+            toast.success("Saved to device!", { position: "top-center", duration: 2000 });
+        } else {
+            toast.info("Opened in new tab. Save manually.", {
+                description: "Long press or right click to save.",
+                position: "top-center",
+                duration: 4000
+            });
+        }
+
+        setDownloadingIndices(prev => prev.filter(i => i !== index));
     }
 
-    function handleDownloadAll() {
-        mediaItems.forEach((item, index) => {
-            setTimeout(() => {
-                handleDownload(item, index);
-            }, index * 500); // Stagger downloads
-        });
-        toast.success(`Downloading ${mediaItems.length} items...`, {
-            position: "top-center",
-            duration: 2000,
-        });
+    async function handleDownloadAll() {
+        if (mediaItems.length === 0) return;
+
+        setIsDownloadingAll(true);
+        toast.info("Batch download started...", { position: "top-center" });
+
+        // Queue downloads one by one
+        for (let i = 0; i < mediaItems.length; i++) {
+            const item = mediaItems[i];
+
+            // Artificial throttle to prevent browser blocking
+            if (i > 0) await new Promise(r => setTimeout(r, 1500));
+
+            await handleDownload(item, i);
+        }
+
+        setIsDownloadingAll(false);
+        toast.success("All downloads processed!", { position: "top-center" });
     }
 
     React.useEffect(() => {
@@ -348,199 +378,219 @@ export function ContentDownloader({
     }, []);
 
     return (
-        <>
-            <Header />
-            <div className="flex min-h-screen flex-col bg-gradient-to-b from-white to-gray-50 dark:from-gray-900 dark:to-gray-800">
-                {/* Tab Navigation */}
-                <TabNavigation />
-
-                {/* Main Content */}
-                <div className="flex flex-1 flex-col items-center px-4 py-6 sm:py-8 md:py-12">
-                    <div className="w-full max-w-4xl space-y-6 sm:space-y-8">
-                        {/* Title and Description */}
-                        <div className="text-center animate-in fade-in slide-in-from-top-4 duration-700">
-                            <h1 className="text-3xl font-bold tracking-tight sm:text-4xl md:text-5xl lg:text-6xl">
-                                {title}
-                            </h1>
-                            <p className="text-muted-foreground mt-3 sm:mt-4 text-base sm:text-lg md:text-xl">
-                                {description}
-                            </p>
-                            {seoKeywords && (
-                                <p className="text-muted-foreground mt-2 text-xs sm:text-sm">
-                                    {seoKeywords}
-                                </p>
-                            )}
-                        </div>
-
-                        {/* Form */}
-                        <div className="w-full space-y-4">
-                            {errorMessage ? (
-                                <p className="h-4 text-center text-sm text-red-500">{errorMessage}</p>
-                            ) : (
-                                <div className="h-4"></div>
-                            )}
-                            <Form {...form}>
-                                <form
-                                    onSubmit={form.handleSubmit(onSubmit)}
-                                    className="flex w-full flex-col gap-4"
-                                >
-                                    <FormField
-                                        control={form.control}
-                                        name="url"
-                                        rules={{ required: true }}
-                                        render={({ field }) => (
-                                            <FormItem className="w-full">
-                                                <FormLabel className="sr-only">Instagram URL</FormLabel>
-                                                <FormControl>
-                                                    <div className="relative w-full">
-                                                        <Input
-                                                            {...field}
-                                                            type="url"
-                                                            ref={inputRef}
-                                                            minLength={1}
-                                                            maxLength={255}
-                                                            placeholder="Insert instagram link here..."
-                                                            className="h-14 rounded-full bg-white pr-24 text-base shadow-lg dark:bg-gray-800"
-                                                        />
-                                                        <div className="absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1">
-                                                            {!isShowClearButton && (
-                                                                <Button
-                                                                    type="button"
-                                                                    size="sm"
-                                                                    variant="ghost"
-                                                                    onClick={async () => {
-                                                                        try {
-                                                                            const text = await navigator.clipboard.readText();
-                                                                            form.setValue("url", text);
-                                                                        } catch (err) {
-                                                                            console.error("Failed to read clipboard:", err);
-                                                                        }
-                                                                    }}
-                                                                    className="h-8 text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
-                                                                >
-                                                                    Paste
-                                                                </Button>
-                                                            )}
-                                                            {isShowClearButton && (
-                                                                <Button
-                                                                    type="button"
-                                                                    size="icon"
-                                                                    variant="ghost"
-                                                                    onClick={clearUrlField}
-                                                                    className="h-6 w-6 cursor-pointer"
-                                                                >
-                                                                    <X className="h-4 w-4 text-red-500" />
-                                                                </Button>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                </FormControl>
-                                            </FormItem>
-                                        )}
-                                    />
-                                    <Button
-                                        disabled={isDisabled}
-                                        type="submit"
-                                        className="h-14 w-full rounded-full bg-blue-500 text-lg font-semibold text-white shadow-lg hover:bg-blue-600 dark:bg-blue-600 dark:hover:bg-blue-700"
-                                    >
-                                        {isPending ? (
-                                            <Loader2 className="h-6 w-6 animate-spin" />
-                                        ) : (
-                                            <Download className="h-6 w-6" />
-                                        )}
-                                        Download
-                                    </Button>
-                                </form>
-                            </Form>
-                        </div>
-
-                        {/* Media Grid */}
-                        {showMedia && mediaItems.length > 0 && (
-                            <div className="space-y-4 rounded-2xl bg-white p-6 shadow-xl dark:bg-gray-800">
-                                <div className="flex items-center justify-between">
-                                    <h3 className="text-xl font-semibold">
-                                        Found {mediaItems.length} {mediaItems.length === 1 ? "item" : "items"}
-                                    </h3>
-                                    {mediaItems.length > 1 && (
-                                        <Button
-                                            onClick={handleDownloadAll}
-                                            className="bg-green-500 hover:bg-green-600"
-                                        >
-                                            <Download className="mr-2 h-4 w-4" />
-                                            Download All
-                                        </Button>
-                                    )}
-                                </div>
-                                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
-                                    {mediaItems.map((item, index) => (
-                                        <div
-                                            key={index}
-                                            className="group relative overflow-hidden rounded-lg border-2 border-gray-200 dark:border-gray-700"
-                                        >
-                                            <div className="aspect-square bg-gray-100 dark:bg-gray-700">
-                                                {item.type === "photo" ? (
-                                                    <img
-                                                        src={`/api/proxy-image?url=${encodeURIComponent(item.url)}`}
-                                                        alt={`Photo ${index + 1}`}
-                                                        className="h-full w-full object-cover"
-                                                        loading="lazy"
-                                                    />
-                                                ) : (
-                                                    <div className="relative h-full w-full">
-                                                        <img
-                                                            src={`/api/proxy-image?url=${encodeURIComponent(item.thumbnail || item.url)}`}
-                                                            alt={`Video ${index + 1}`}
-                                                            className="h-full w-full object-cover"
-                                                            loading="lazy"
-                                                        />
-                                                        <div className="absolute inset-0 flex items-center justify-center bg-black/30">
-                                                            <div className="rounded-full bg-white/90 p-3">
-                                                                <svg
-                                                                    className="h-8 w-8 text-gray-800"
-                                                                    fill="currentColor"
-                                                                    viewBox="0 0 20 20"
-                                                                >
-                                                                    <path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z" />
-                                                                </svg>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                )}
-                                            </div>
-                                            <Button
-                                                onClick={() => handleDownload(item, index)}
-                                                className="absolute bottom-2 left-2 right-2 bg-blue-500 opacity-100 transition-opacity hover:bg-blue-600 sm:opacity-0 sm:group-hover:opacity-100"
-                                            >
-                                                <Download className="mr-2 h-4 w-4" />
-                                                Download {item.type === "photo" ? "Photo" : "Video"}
-                                            </Button>
-                                        </div>
-                                    ))}
-                                </div>
-                            </div>
-                        )}
-
-
-                        {/* How It Works */}
-                        {howItWorks && howItWorks.length > 0 && (
-                            <div className="rounded-2xl bg-white p-6 shadow-lg dark:bg-gray-800">
-                                <h2 className="mb-4 text-2xl font-bold">How It Works</h2>
-                                <ol className="space-y-3">
-                                    {howItWorks.map((step, index) => (
-                                        <li key={index} className="flex gap-3">
-                                            <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-blue-500 text-sm font-bold text-white">
-                                                {index + 1}
-                                            </span>
-                                            <p className="text-muted-foreground pt-1">{step}</p>
-                                        </li>
-                                    ))}
-                                </ol>
-                            </div>
-                        )}
-                    </div>
+        <div className="flex w-full flex-col items-center">
+            <div className="w-full max-w-4xl space-y-6 sm:space-y-8">
+                {/* Title and Description */}
+                <div className="text-center animate-in fade-in slide-in-from-top-4 duration-700">
+                    <h1 className="text-3xl font-bold tracking-tight sm:text-4xl md:text-5xl lg:text-6xl">
+                        {title}
+                    </h1>
+                    <p className="text-muted-foreground mt-3 sm:mt-4 text-base sm:text-lg md:text-xl">
+                        {description}
+                    </p>
+                    {seoKeywords && (
+                        <p className="text-muted-foreground mt-2 text-xs sm:text-sm">
+                            {seoKeywords}
+                        </p>
+                    )}
                 </div>
+
+                {/* Form */}
+                <div className="w-full space-y-4">
+                    {errorMessage ? (
+                        <p className="h-4 text-center text-sm text-red-500">{errorMessage}</p>
+                    ) : (
+                        <div className="h-4"></div>
+                    )}
+                    <Form {...form}>
+                        <form
+                            onSubmit={form.handleSubmit(onSubmit)}
+                            className="flex w-full flex-col gap-4"
+                        >
+                            <FormField
+                                control={form.control}
+                                name="url"
+                                rules={{ required: true }}
+                                render={({ field }) => (
+                                    <FormItem className="w-full">
+                                        <FormLabel className="sr-only">Instagram URL</FormLabel>
+                                        <FormControl>
+                                            <div className="relative w-full">
+                                                <Input
+                                                    {...field}
+                                                    type="url"
+                                                    ref={inputRef}
+                                                    minLength={1}
+                                                    maxLength={255}
+                                                    placeholder="Insert instagram link here..."
+                                                    className="h-14 rounded-full bg-white pr-24 text-base shadow-lg dark:bg-gray-800"
+                                                />
+                                                <div className="absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1">
+                                                    {!isShowClearButton && (
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="ghost"
+                                                            onClick={async () => {
+                                                                try {
+                                                                    const text = await navigator.clipboard.readText();
+                                                                    form.setValue("url", text);
+                                                                } catch (err) {
+                                                                    console.error("Failed to read clipboard:", err);
+                                                                }
+                                                            }}
+                                                            className="h-8 text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+                                                        >
+                                                            Paste
+                                                        </Button>
+                                                    )}
+                                                    {isShowClearButton && (
+                                                        <Button
+                                                            type="button"
+                                                            size="icon"
+                                                            variant="ghost"
+                                                            onClick={clearUrlField}
+                                                            className="h-6 w-6 cursor-pointer"
+                                                        >
+                                                            <X className="h-4 w-4 text-red-500" />
+                                                        </Button>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </FormControl>
+                                    </FormItem>
+                                )}
+                            />
+                            <Button
+                                disabled={isDisabled}
+                                type="submit"
+                                className="h-14 w-full rounded-full bg-blue-500 text-lg font-semibold text-white shadow-lg hover:bg-blue-600 dark:bg-blue-600 dark:hover:bg-blue-700"
+                            >
+                                {isPending ? (
+                                    <Loader2 className="h-6 w-6 animate-spin" />
+                                ) : (
+                                    <Download className="h-6 w-6" />
+                                )}
+                                Download
+                            </Button>
+                        </form>
+                    </Form>
+                </div>
+
+                {/* Media Grid */}
+                {showMedia && mediaItems.length > 0 && (
+                    <div className="space-y-4 rounded-2xl bg-white p-6 shadow-xl dark:bg-gray-800 animate-in fade-in zoom-in-95 duration-500">
+                        <div className="flex items-center justify-between">
+                            <h3 className="text-xl font-semibold">
+                                Found {mediaItems.length} {mediaItems.length === 1 ? "item" : "items"}
+                            </h3>
+                            {mediaItems.length > 1 && (
+                                <Button
+                                    onClick={handleDownloadAll}
+                                    disabled={isDownloadingAll}
+                                    className="bg-green-500 hover:bg-green-600 text-white"
+                                >
+                                    {isDownloadingAll ? (
+                                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                    ) : (
+                                        <Download className="mr-2 h-4 w-4" />
+                                    )}
+                                    {isDownloadingAll ? "Processing..." : "Download All"}
+                                </Button>
+                            )}
+                        </div>
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
+                            {mediaItems.map((item, index) => (
+                                <div
+                                    key={index}
+                                    className="group relative overflow-hidden rounded-lg border-2 border-gray-200 dark:border-gray-700"
+                                >
+                                    <div className="aspect-square bg-gray-100 dark:bg-gray-700">
+                                        {item.type === "photo" ? (
+                                            <img
+                                                src={item.url}
+                                                alt={`Photo ${index + 1}`}
+                                                className="h-full w-full object-cover"
+                                                loading="lazy"
+                                                referrerPolicy="no-referrer"
+                                                onError={(e) => {
+                                                    // Fallback to proxy if direct load fails
+                                                    const target = e.target as HTMLImageElement;
+                                                    const proxyUrl = `/api/proxy?url=${encodeURIComponent(item.url)}`;
+                                                    if (target.src !== window.location.origin + proxyUrl) {
+                                                        target.src = proxyUrl;
+                                                    }
+                                                }}
+                                            />
+                                        ) : (
+                                            <div className="relative h-full w-full">
+                                                <video
+                                                    src={item.url}
+                                                    className="h-full w-full object-cover"
+                                                    controls={false}
+                                                    muted
+                                                    playsInline
+                                                    loop
+                                                    onMouseOver={(e) => {
+                                                        const p = e.currentTarget.play();
+                                                        if (p !== undefined) {
+                                                            p.catch(() => { });
+                                                        }
+                                                    }}
+                                                    onMouseOut={(e) => e.currentTarget.pause()}
+                                                />
+                                                <div className="absolute top-2 right-2 rounded-full bg-black/50 p-1">
+                                                    <div className="h-2 w-2 rounded-full bg-red-500 animate-pulse"></div>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                    <Button
+                                        onClick={() => handleDownload(item, index)}
+                                        disabled={downloadingIndices.includes(index) || isDownloadingAll}
+                                        className="absolute bottom-2 left-2 right-2 bg-blue-500/90 backdrop-blur-sm transition-all hover:bg-blue-600"
+                                    >
+                                        {downloadingIndices.includes(index) ? (
+                                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                        ) : (
+                                            <Download className="mr-2 h-4 w-4" />
+                                        )}
+                                        {downloadingIndices.includes(index) ? "Saving..." : "Download"}
+                                    </Button>
+                                </div>
+                            ))}
+                        </div>
+                        <div className="text-center text-xs text-muted-foreground mt-4">
+                            <p>If download doesn&apos;t start, check your pop-up blocker or use the &quot;Open in New Tab&quot; option.</p>
+                        </div>
+                    </div>
+                )}
+
+
+                {/* How It Works */}
+                {howItWorks && howItWorks.length > 0 && (
+                    <div id="how-it-works" className="rounded-2xl bg-white p-6 shadow-lg dark:bg-gray-800 scroll-mt-20">
+                        <h2 className="mb-4 text-2xl font-bold">How It Works</h2>
+                        <ol className="space-y-3">
+                            {howItWorks.map((step, index) => (
+                                <li key={index} className="flex gap-3">
+                                    <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-blue-500 text-sm font-bold text-white">
+                                        {index + 1}
+                                    </span>
+                                    <p className="text-muted-foreground pt-1">{step}</p>
+                                </li>
+                            ))}
+                        </ol>
+                    </div>
+                )}
+
+                {/* SEO Content Injection */}
+                {children && (
+                    <div className="w-full animate-in fade-in slide-in-from-bottom-4 duration-700 delay-200">
+                        {children}
+                    </div>
+                )}
             </div>
-            <Footer />
-        </>
+        </div>
     );
 }

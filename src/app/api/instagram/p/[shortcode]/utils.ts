@@ -4,10 +4,10 @@ import { IG_GraphQLResponseDto } from "@/features/api/_dto/instagram";
 import querystring from "querystring";
 
 const USER_AGENTS = [
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-  "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1",
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Mobile Safari/537.36",
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
 ];
 
 function getRandomUserAgent() {
@@ -96,21 +96,20 @@ async function fetchGraphQL(data: GetInstagramPostRequest, requestConfig?: Reque
 
 async function fetchHTMLFallback(data: GetInstagramPostRequest) {
   const userAgent = getRandomUserAgent();
+  // Trying standard URL which often contains more meta tags than embed
   const res = await fetch(`https://www.instagram.com/p/${data.shortcode}/`, {
     headers: {
       "User-Agent": userAgent,
-      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
       "Accept-Language": "en-US,en;q=0.9",
       "Sec-Fetch-Dest": "document",
       "Sec-Fetch-Mode": "navigate",
       "Sec-Fetch-Site": "none",
-      "Sec-Fetch-User": "?1",
       "Upgrade-Insecure-Requests": "1",
-      "Connection": "keep-alive",
-      "DNT": "1",
-      "Sec-GPC": "1",
       "Cache-Control": "max-age=0",
-    }
+    },
+    // Adding a shorter timeout to fail fast if blocked
+    signal: AbortSignal.timeout(5000)
   });
 
   if (!res.ok) {
@@ -122,46 +121,38 @@ async function fetchHTMLFallback(data: GetInstagramPostRequest) {
   // 1. Direct regex for video_url
   let videoUrlMatch = html.match(/"video_url"\s*:\s*"([^"]+)"/);
 
-  // 2. OpenGraph fallback
+  // 2. Script JSON extraction (Embeds often use __additionalData)
   if (!videoUrlMatch) {
-    videoUrlMatch = html.match(/<meta property="og:video" content="([^"]+)"/);
-  }
-
-  if (!videoUrlMatch) {
-    videoUrlMatch = html.match(/content="([^"]+)" property="og:video"/);
-  }
-
-  const displayUrlMatch = html.match(/"display_url"\s*:\s*"([^"]+)"/);
-
-  if (!videoUrlMatch) {
-    // 3. Deep Script Parsing
     try {
-      const sharedDataMatch = html.match(/window\._sharedData\s*=\s*({.+?});/);
-      if (sharedDataMatch) {
-        JSON.parse(sharedDataMatch[1]);
+      const additionalData = html.match(/window\.__additionalDataLoaded\('[^']+',\s*({.+?})\);/);
+      if (additionalData) {
+        const json = JSON.parse(additionalData[1]);
+        const item = json.shortcode_media || json.graphql?.shortcode_media;
+        if (item && item.video_url) {
+          videoUrlMatch = [`"video_url":"${item.video_url}"`, item.video_url];
+        }
       }
     } catch { }
-
-    if (html.includes("Login • Instagram") || html.includes("Welcome back to Instagram")) {
-      return new Response(JSON.stringify({ error: "login_required" }), { status: 401 });
-    }
-    return new Response(JSON.stringify({ error: "not_found_script" }), { status: 404 });
   }
 
-  // Determine Video URL
+  if (!videoUrlMatch) {
+    return new Response(JSON.stringify({ error: "parsing_failed" }), { status: 404 });
+  }
+
   let videoUrl = "";
   try {
     const rawUrl = videoUrlMatch[1];
-    if (videoUrlMatch[0].startsWith('"video_url"')) {
-      videoUrl = JSON.parse(`"${rawUrl}"`);
-    } else {
-      videoUrl = rawUrl.replace(/&amp;/g, "&");
-    }
+    videoUrl = rawUrl.replace(/\\u0026/g, "&").replace(/&amp;/g, "&");
   } catch {
     videoUrl = videoUrlMatch[1];
   }
 
-  const displayUrl = displayUrlMatch ? JSON.parse(`"${displayUrlMatch[1]}"`) : "";
+  // Handle JSON encoded URLs
+  if (videoUrl.startsWith("http") === false && videoUrl.includes("\\")) {
+    try {
+      videoUrl = JSON.parse(`"${videoUrl}"`);
+    } catch { }
+  }
 
   // Mock Response
   const mockData: IG_GraphQLResponseDto = {
@@ -171,7 +162,7 @@ async function fetchHTMLFallback(data: GetInstagramPostRequest) {
         __isXDTGraphMediaInterface: "GraphVideo",
         id: "0",
         shortcode: data.shortcode,
-        thumbnail_src: displayUrl,
+        thumbnail_src: "",
         dimensions: { height: 0, width: 0 },
         gating_info: null,
         fact_check_overall_rating: null,
@@ -180,7 +171,7 @@ async function fetchHTMLFallback(data: GetInstagramPostRequest) {
         sharing_friction_info: { should_have_sharing_friction: false, bloks_app_url: null },
         media_overlay_info: null,
         media_preview: "",
-        display_url: displayUrl,
+        display_url: "",
         display_resources: [],
         accessibility_caption: null,
         dash_info: { is_dash_eligible: false, video_dash_manifest: "", number_of_qualities: 0 },
@@ -237,6 +228,43 @@ async function fetchHTMLFallback(data: GetInstagramPostRequest) {
   });
 }
 
+async function fetchJSONFallback(data: GetInstagramPostRequest) {
+  const userAgent = getRandomUserAgent();
+  // P1.5: Try the JSON endpoint trick
+  const res = await fetch(`https://www.instagram.com/p/${data.shortcode}/?__a=1&__d=dis`, {
+    headers: {
+      "User-Agent": userAgent,
+      "Accept": "application/json",
+      "Sec-Fetch-Dest": "empty",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Site": "same-origin",
+    }
+  });
+
+  if (!res.ok) return res;
+
+  try {
+    const json = await res.json();
+    const item = json.graphql?.shortcode_media;
+
+    if (!item) throw new Error("No media in JSON");
+
+    // Wrap in our standard DTO format
+    const responseData: IG_GraphQLResponseDto = {
+      data: { xdt_shortcode_media: item },
+      extensions: { is_final: true },
+      status: "ok"
+    };
+
+    return new Response(JSON.stringify(responseData), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    });
+  } catch {
+    return new Response(null, { status: 404 });
+  }
+}
+
 export async function getInstagramPostGraphQL(
   data: GetInstagramPostRequest,
   requestConfig?: RequestConfigType
@@ -247,18 +275,28 @@ export async function getInstagramPostGraphQL(
     if (htmlResponse.ok) return htmlResponse;
 
     // 2. If HTML fails, verify why.
-    // If it was 429, strict block. GraphQL won't help. 
-    // If 404/401, maybe GraphQL knows better?
-    // Let's try GraphQL only if strict block didn't happen
     if (htmlResponse.status !== 429) {
-      console.warn(`P1 method skipped (${htmlResponse.status}), switching to API method...`);
+      console.log(`P1 (HTML) failed (${htmlResponse.status}). Trying P2 (JSON param)...`);
+
+      // Try P2: JSON Param
+      const jsonResponse = await fetchJSONFallback(data);
+      if (jsonResponse.ok) {
+        console.log("P2 (JSON) succeeded!");
+        return jsonResponse;
+      }
+
+      console.log(`P2 failed. Switching to reliable API (GraphQL)...`);
       const graphResponse = await fetchGraphQL(data, requestConfig);
       if (graphResponse.ok) return graphResponse;
     }
 
-    return htmlResponse; // Return the first error
+    return htmlResponse; // Return the first error if everything fails
   } catch (error) {
-    console.error("HTML fetch error:", error);
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      console.log("P1 (HTML) timed out (5s limit). Switching to faster API...");
+    } else {
+      console.log("P1 (HTML) failed:", error instanceof Error ? error.message : "Unknown error");
+    }
     // Try GraphQL as last resort
     return fetchGraphQL(data, requestConfig);
   }

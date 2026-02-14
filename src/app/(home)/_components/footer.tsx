@@ -32,6 +32,12 @@ export function Footer() {
           >
             {t("links.contact")}
           </a>
+          <a
+            href="/about"
+            className="text-muted-foreground text-sm hover:text-teal-500"
+          >
+            About Us
+          </a>
         </div>
       </div>
     </footer>

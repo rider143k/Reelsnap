@@ -21,7 +21,7 @@ export function TabNavigation({ className }: TabNavigationProps) {
 
     return (
         <div className={cn("flex justify-center px-4 py-4 sm:py-6", className)}>
-            <div className="inline-flex w-full max-w-full overflow-x-auto scrollbar-hide sm:max-w-3xl sm:overflow-x-visible sm:flex-wrap justify-start sm:justify-center gap-2 sm:gap-3 rounded-full sm:rounded-2xl border border-gray-200 bg-gray-50/50 p-1.5 sm:p-3 shadow-sm backdrop-blur-sm dark:border-gray-700 dark:bg-gray-800/50">
+            <div className="flex w-full max-w-full overflow-x-auto scrollbar-hide sm:max-w-3xl sm:overflow-x-visible sm:flex-wrap justify-between sm:justify-center gap-2 sm:gap-3 rounded-full sm:rounded-2xl border border-gray-200 bg-gray-50/50 p-1.5 sm:p-3 shadow-sm backdrop-blur-sm dark:border-gray-700 dark:bg-gray-800/50">
                 {tabs.map((tab) => {
                     const isActive = pathname === tab.href;
                     return (
@@ -29,7 +29,7 @@ export function TabNavigation({ className }: TabNavigationProps) {
                             key={tab.href}
                             href={tab.href}
                             className={cn(
-                                "group relative overflow-hidden whitespace-nowrap rounded-full transition-all duration-300 flex-shrink-0",
+                                "group relative overflow-hidden whitespace-nowrap rounded-full transition-all duration-300 flex-shrink-0 flex-1",
                                 "transform hover:scale-105 active:scale-95",
                                 "px-3.5 py-2 sm:px-6 sm:py-2.5",
                                 "text-xs sm:text-sm font-semibold text-center",

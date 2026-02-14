@@ -1,5 +1,6 @@
 module.exports = {
   siteUrl: 'https://instad.pastex.online',
+  siteUrl: 'https://reelsnap.in',
   generateRobotsTxt: true,
   generateIndexSitemap: false,
   transform: async (config, path) => {
